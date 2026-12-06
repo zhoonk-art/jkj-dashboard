@@ -2026,7 +2026,7 @@
 
             const channelLabels = Object.keys(channels).map(ch => {
                 const pct = totalAmount > 0 ? ((channels[ch] / totalAmount) * 100).toFixed(1) : 0;
-                return `${ch} ${pct}% (${channelCounts[ch]}건)`;
+                return `${ch} ${channels[ch].toLocaleString()}원 (${channelCounts[ch]}건)`;   // 매출 (건수), 비율은 조각 위에 (사장님 요청 2026-12-06)
             });
 
             drawChart('channelChart', {
@@ -2040,11 +2040,12 @@
                 },
                 options: {
                     responsive: true,
+                    sliceLabels: true,   // 조각 위에 % 항상 표시
                     plugins: {
                         legend: { position: 'bottom' },
                         tooltip: {
                             callbacks: {
-                                label: ctx => `${ctx.label}: ${(ctx.parsed || 0).toLocaleString()}원`
+                                label: ctx => `${(ctx.parsed || 0).toLocaleString()}원 · ${totalAmount > 0 ? ((ctx.parsed || 0) / totalAmount * 100).toFixed(1) : 0}%`
                             }
                         }
                     }
