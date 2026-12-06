@@ -2019,13 +2019,13 @@
                 }
             });
 
-            // 포장 vs 배달 차트
+            // 포장 vs 배달 차트 — 매출 기준. 라벨은 '매출 (건수)', 비율은 툴팁에 (사장님 요청 2026-12-06)
             const tPct = totalAmount > 0 ? ((takeoutAmount / totalAmount) * 100).toFixed(1) : 0;
             const dPct = totalAmount > 0 ? ((deliveryAmount / totalAmount) * 100).toFixed(1) : 0;
             drawChart('typeChart', {
                 type: 'doughnut',
                 data: {
-                    labels: [`포장 ${tPct}% (${takeoutCount}건)`, `배달 ${dPct}% (${deliveryCount}건)`],
+                    labels: [`포장 ${takeoutAmount.toLocaleString()}원 (${takeoutCount}건)`, `배달 ${deliveryAmount.toLocaleString()}원 (${deliveryCount}건)`],
                     datasets: [{
                         data: [takeoutAmount, deliveryAmount],
                         backgroundColor: ['#4ecdc4', '#ff6b6b']
@@ -2037,7 +2037,7 @@
                         legend: { position: 'bottom' },
                         tooltip: {
                             callbacks: {
-                                label: ctx => `${(ctx.parsed || 0).toLocaleString()}원`
+                                label: ctx => `${(ctx.parsed || 0).toLocaleString()}원 · ${ctx.dataIndex === 0 ? tPct : dPct}%`
                             }
                         }
                     }
