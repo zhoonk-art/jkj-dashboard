@@ -1600,6 +1600,38 @@
         };
         Chart.register(barLabelsPlugin);
 
+        // 원형 조각 위 비율 표시 플러그인: options.sliceLabels = true 면 각 조각 가운데에 % 를 흰 글씨로 찍는다
+        // — 마우스를 올리지 않아도 포장/배달 비율이 보이게 (사장님 요청 2026-12-06)
+        const sliceLabelsPlugin = {
+            id: 'sliceLabels',
+            afterDatasetsDraw(chart) {
+                if (!(chart.config.options && chart.config.options.sliceLabels)) return;
+                const meta = chart.getDatasetMeta(0);
+                const data = chart.data.datasets[0].data.map(v => +v || 0);
+                const total = data.reduce((a, b, i) => a + (chart.getDataVisibility(i) ? b : 0), 0);   // 범례로 숨긴 조각은 빼고
+                if (!(total > 0)) return;
+                const ctx = chart.ctx;
+                ctx.save();
+                ctx.font = 'bold 14px -apple-system, "Malgun Gothic", sans-serif';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.lineJoin = 'round';
+                meta.data.forEach((arc, i) => {
+                    if (!chart.getDataVisibility(i) || !(data[i] > 0)) return;
+                    const pct = data[i] / total * 100;
+                    if (pct < 3) return;                       // 너무 얇은 조각은 글자가 안 들어가서 생략
+                    const pos = arc.tooltipPosition();
+                    const s = pct.toFixed(1) + '%';
+                    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+                    ctx.strokeText(s, pos.x, pos.y);
+                    ctx.fillStyle = '#fff';
+                    ctx.fillText(s, pos.x, pos.y);
+                });
+                ctx.restore();
+            }
+        };
+        Chart.register(sliceLabelsPlugin);
+
         // ----- 시간대별 매출: 요일 필터 -----
         // 기본은 오늘 요일 — 그날 장사 흐름을 바로 보려고 여는 거라서.
         // 그 요일 데이터가 아직 없으면(예: 2026-11-09 월요일 정상영업 시작 직후) 통계를 불러온 뒤 전체로 바꾼다.
@@ -2033,6 +2065,7 @@
                 },
                 options: {
                     responsive: true,
+                    sliceLabels: true,   // 조각 위에 % 항상 표시
                     plugins: {
                         legend: { position: 'bottom' },
                         tooltip: {
