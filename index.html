@@ -3587,7 +3587,9 @@
                 '한마리 반/반': (r['반반 겉박스'] || 0) + (r['반반 속박스'] || 0),
                 '두마리': (r['두마리 겉박스'] || 0) + (r['두마리 속박스'] || 0)
             };
-            const shrimpUnit = (r['새우 큰박스(288마리)'] || 0) / 288;
+            // 새우 1마리 단가: shrimp_price_history(from일부터 적용)의 최신값이 현재가, 없으면 raw 큰박스÷288 (2026-12-06)
+            const sph = mc.shrimp_price_history;
+            const shrimpUnit = (sph && sph.length) ? sph[sph.length - 1].per_piece : (r['새우 큰박스(288마리)'] || 0) / 288;
             mc.shrimp = { '6p': R(shrimpUnit * 6), '12p': R(shrimpUnit * 12), '24p': R(shrimpUnit * 24) };
             mc.per_order = {
                 '젓가락': r['젓가락'] || 0,
@@ -3646,6 +3648,17 @@
         const CHICKEN_KG = { '반마리': 0.35, '한마리': 0.70, '두마리': 1.4 };
 
         // 주문 1건의 재료비 추정
+        // 새우 원가를 주문 날짜 기준으로 조회 (menu_costs.shrimp_price_history — 과거 달은 예전 단가 유지)
+        function shrimpCostOn(sp, dateStr) {
+            const mc = menuCosts;
+            const hist = mc && mc.shrimp_price_history;
+            if (!hist || !hist.length || !dateStr) return (mc && mc.shrimp && mc.shrimp[sp]) || 0;
+            let unit = hist[0].per_piece;
+            hist.forEach(x => { if (x.from <= dateStr) unit = x.per_piece; });
+            const n = sp === '24p' ? 24 : sp === '12p' ? 12 : 6;
+            return Math.round(unit * n);
+        }
+
         // 닭 kg단가를 날짜 기준으로 조회 (menu_costs.chicken_price_history — 입고 배치 단가 반영)
         function chickenBaseOn(sz, dateStr) {
             const mc = menuCosts;
@@ -3745,7 +3758,7 @@
                     if (/24/.test(spSrc)) sp = '24p';
                     else if (/12/.test(spSrc)) sp = '12p';
                     else sp = '6p'; // 6p 또는 "소"
-                    add('새우강정', '새우', (mc.shrimp[sp] || 0) * qty);
+                    add('새우강정', '새우', shrimpCostOn(sp, costDate) * qty); // 날짜별 새우 단가
                     // 새우 박스 (6p=반마리박스, 12p/24p=한/두마리박스)
                     add('새우강정', '포장재', (sp === '6p' ? mc.box['반마리'] : sp === '12p' ? mc.box['한마리'] : mc.box['두마리']) * qty);
                     // 새우 소스: 6p=1국자, 12p=2국자, 24p=4국자 (맛은 상품명 우선, 없으면 맛 옵션)
