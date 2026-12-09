@@ -2083,13 +2083,20 @@
             const SIZE_RE = /(반마리|한마리|두마리)/;
             const SET_NAMES = ['닭강정 반마리+떡볶이', '새우강정 6p+떡볶이', '닭강정+떡볶이', '왕새우강정+떡볶이', '닭 반마리+새우 소(6p)', '닭 한마리+새우 중(12p)', '기타 세트'];
             const SIZE_BUCKETS = ['반마리', '한마리', '한마리 반/반', '두마리', '새우 6p', '새우 12p', '새우 24p', ...SET_NAMES];
-            const FLAVOR_BUCKETS = ['달콤양념', '후라이드', '매콤양념', '매콤간장'];
+            const FLAVOR_BUCKETS = ['달콤양념', '후라이드', '매콤양념', '매콤간장', '조청 [보통맛]', '조청 [순한맛]'];
             const sizeCounts = {};
             SIZE_BUCKETS.forEach(k => { sizeCounts[k] = 0; });
             const flavorCounts = {};
             FLAVOR_BUCKETS.forEach(k => { flavorCounts[k] = 0; });
 
-            function flavorBucket(s) {
+            // 조청은 맵기로 나눔: 이름에 [순한맛]/[보통맛]이 있으면 그대로,
+            // 없으면 같은 주문의 단독 맵기 옵션(예: '보통맛(살짝매콤Best)'), 그것도 없으면 보통맛
+            function flavorBucket(s, spice) {
+                if (/조청/.test(s)) {
+                    const sp = /순한/.test(s) ? '순한맛' : /보통/.test(s) ? '보통맛' : (spice || '보통맛');
+                    return '조청 [' + sp + ']';
+                }
+                if (/순한맛|보통맛/.test(s)) return null; // 단독 맵기 옵션은 맛으로 세지 않음
                 if (/매콤\s*간장/.test(s)) return '매콤간장';
                 if (/매콤/.test(s)) return '매콤양념';
                 if (/달콤/.test(s)) return '달콤양념';
@@ -2104,9 +2111,11 @@
 
                 // 맛 선택: 옵션에서 수집 (반/반은 맛 2개), 옵션 없으면 상품명에서
                 let flavorFound = false;
+                const spiceOpt = menus.find(m => m.is_option && !/조청/.test(m.name) && /순한맛|보통맛/.test(m.name));
+                const spice = spiceOpt ? (/순한/.test(spiceOpt.name) ? '순한맛' : '보통맛') : null;
                 menus.forEach(m => {
                     if (!m.is_option) return;
-                    const fb = flavorBucket(m.name);
+                    const fb = flavorBucket(m.name, spice);
                     if (fb) { flavorCounts[fb] += (m.qty || 1); flavorFound = true; }
                 });
 
@@ -2157,7 +2166,7 @@
 
                     // 맛 (옵션에 맛 정보가 없던 주문만 상품명에서)
                     if (!flavorFound) {
-                        const fb = flavorBucket(name);
+                        const fb = flavorBucket(name, spice);
                         if (fb) flavorCounts[fb] += (menu.qty || 1);
                     }
                 });
