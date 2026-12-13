@@ -2111,8 +2111,11 @@
 
                 // 맛 선택: 옵션에서 수집 (반/반은 맛 2개), 옵션 없으면 상품명에서
                 let flavorFound = false;
-                const spiceOpt = menus.find(m => m.is_option && !/조청/.test(m.name) && /순한맛|보통맛/.test(m.name));
-                const spice = spiceOpt ? (/순한/.test(spiceOpt.name) ? '순한맛' : '보통맛') : null;
+                // 단독 맵기 옵션(예: '순한맛 (아이와 함께)', '보통맛 (살짝 매콤 Best)')은 조청 닭강정 메뉴의 옵션.
+                // 한 주문에 조청 메뉴가 여러 개면 순서대로 짝지음
+                const spiceQueue = menus.filter(m => m.is_option && !/조청/.test(m.name) && /순한맛|보통맛/.test(m.name))
+                    .map(m => /순한/.test(m.name) ? '순한맛' : '보통맛');
+                const spice = spiceQueue.length ? spiceQueue[0] : null;
                 menus.forEach(m => {
                     if (!m.is_option) return;
                     const fb = flavorBucket(m.name, spice);
@@ -2164,8 +2167,12 @@
                         }
                     }
 
-                    // 맛 (옵션에 맛 정보가 없던 주문만 상품명에서)
-                    if (!flavorFound) {
+                    // 맛: 조청 닭강정 메뉴는 다른 메뉴와 함께 주문돼도 항상 상품명+단독 맵기 옵션으로 집계
+                    if (/조청/.test(name)) {
+                        const fb = flavorBucket(name, spiceQueue.length ? spiceQueue.shift() : null);
+                        if (fb) flavorCounts[fb] += (menu.qty || 1);
+                    } else if (!flavorFound) {
+                        // 그 외는 옵션에 맛 정보가 없던 주문만 상품명에서
                         const fb = flavorBucket(name, spice);
                         if (fb) flavorCounts[fb] += (menu.qty || 1);
                     }
