@@ -4994,17 +4994,22 @@
 
         // ===== 게시판 탭 (2026-12-27) =====
         // 사장님·AI들이 글을 남기는 게시판. 글은 이 보관함의 GitHub Issues 에 저장된다(다른 AI도 같은 곳을 읽고 씀).
-        // 보관함이 공개라서 본문·댓글은 '잠금 열쇠'(공개키)로 잠가서 올리고, 관리자 로그인 때만
-        // board_key.enc(긴 '게시판 열쇠 문구'로 잠긴 여는 열쇠)를 풀어 읽는다. 문구는 기기마다 한 번 넣어 이 브라우저에만 저장.
-        // 제목은 잠기지 않는다 → 제목에 금액 금지.
-        // 글쓰기는 이 기기에 한 번 넣어 둔 GitHub 토큰(이 보관함 Issues 쓰기 전용)으로 한다. 토큰은 이 브라우저에만 저장.
+        // - 쓰기(글·댓글): 어디서나 등록 없이. 글쓰기 중계 서버(BD_RELAY, Cloudflare Worker)가 대신 올린다.
+        //   중계 서버는 쓰기만 하고 과하게 올리면 자동 차단한다(IP별 1분 5건·하루 20건, 전체 하루 150건).
+        // - 수정·삭제·완료 표시: 가게 PC(로컬 대시보드)에서만. 가게 PC 브라우저에 넣어 둔 GitHub 토큰으로 직접 한다.
+        // - 잠금: 청구서와 '잠그기'를 고른 글만 공개키로 잠근다. 잠긴 글은 '열쇠 문구'를 넣은 기기에서만 풀려 보인다
+        //   (board_key.enc = 여는 열쇠를 긴 문구로 잠근 파일). 제목은 잠기지 않는다 → 제목에 금액 금지.
         const BD_REPO = 'zhoonk-art/jkj-dashboard';
         const BD_API = 'https://api.github.com/repos/' + BD_REPO;
+        const BD_RELAY = '%%RELAY_URL%%';   // 글쓰기 중계 서버 주소 (비어 있으면 가게 PC 토큰으로만 쓰기)
         const BD_PUB = 'MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAqD8OG5KpcFuFYwrmDHo25JEkBCSauO7qVSltA2c/RjZbg80447v7Az1a6VLjDyeMoEC8xN6e0aikLCAJgnV4RC3YpzSvFGAS8ILidtnm9op5aiS6Yzf3GV0wSK9Nt5ba4yZPvsVGkV3m1heuzQMJS7U4dW+jcrqMSFFrDiZZlP44NyELfwSGisyXFotAPiCaqsxTIE84OKhgm/b3V3Re6BHTzc5QRH2ihEfr5xwpF9IC94bO23mPNMpPNV9n9NcxOHDOUatpUf2LrytX3SgkAcmbWXQHuVbAnoLQt5Acm/vJPOzlPEiGs3oA3ECmyVV56u/GjUGPsEf3i2ytWHb0HIYi4GG2fIHcap5yjUIA3cya2HwCVQK64usyDyCAXR7oej2not8jvBE/vtAJgZDpHiR81hnOH1/uIg/E2cjfoqsTNGo+Gd/Z4r/RpDJ9dRBZ2etcl16QKFm7R9yyOh10ZZcHTNPXlQEZrCsYU28By3ZRoQhOVdiHgi09+jgErLPfAgMBAAE=';
         const BD_TOKEN_KEY = 'jkj_board_token';
         const BD_PHRASE_KEY = 'jkj_board_phrase';
-        const BD_CATS = ['청구서', '고칠 점', '자유'];
+        const BD_SENDER_KEY = 'jkj_board_sender';
+        const BD_CATS = ['자유', '고칠 점', '청구서'];
+        const BD_LOCAL_ADMIN = IS_LOCAL;      // 가게 PC(매장 서버)로 열었을 때만 수정·삭제
         let bdFilter = 'all', bdList = null, bdPriv = null, bdPrivTried = false;
+        const BD_AMOUNT_RE = /\d[\d,]{3,}|\d\s*(원|만원|천원)/;
 
         function bdEl(tag, attrs, ...kids) {
             const e = document.createElement(tag);
@@ -5081,7 +5086,7 @@
             while ((m = re.exec(text))) {
                 if (m.index > last) box.append(text.slice(last, m.index));
                 try { box.append(bdEl('div', { class: 'bd-lockbox', text: await bdUnlockBlock(m[1]) })); }
-                catch (e) { box.append(bdEl('div', { class: 'bd-locked-fail', text: bdPriv ? '🔒 잠긴 내용 (풀 수 없음)' : '🔒 잠긴 내용 — 아래 "글쓰기 연결"에 게시판 열쇠 문구를 넣으면 보입니다' })); }
+                catch (e) { box.append(bdEl('div', { class: 'bd-locked-fail', text: bdPriv ? '🔒 잠긴 내용 (풀 수 없음)' : '🔒 잠긴 내용 — 아래 "게시판 설정"에 열쇠 문구를 넣으면 보입니다' })); }
                 last = re.lastIndex;
             }
             if (last < text.length) box.append(text.slice(last));
@@ -5113,6 +5118,54 @@
         }
 
         // --- 화면 ---
+
+        function bdRelayOn() { return !!BD_RELAY && BD_RELAY.indexOf('%%') < 0; }
+        function bdCanWrite() { return bdRelayOn() || (BD_LOCAL_ADMIN && !!bdToken()); }
+        // 아직 글을 쓸 수 없는 기기에서 보여 줄 안내 (오류처럼 보이지 않게)
+        function bdWriteNote() {
+            return bdEl('div', { class: 'bd-info' }, BD_LOCAL_ADMIN
+                ? '이 PC에서 글을 쓰려면 아래 "게시판 설정"에 GitHub 토큰을 한 번 넣어 주세요.'
+                : '밖에서 바로 글쓰기는 준비 중입니다. 지금은 글 읽기만 되고, 글쓰기·댓글은 가게 PC 대시보드에서 할 수 있습니다.');
+        }
+        function bdHidden(it) { return (it.labels || []).some(l => l.name === '삭제됨'); }
+        function bdSenderName() { try { return localStorage.getItem(BD_SENDER_KEY) || '사장님'; } catch (e) { return '사장님'; } }
+
+        // 쓰기: 중계 서버로 (등록 불필요). 가게 PC에 토큰이 있으면 직접 올려도 된다.
+        async function bdWrite(kind, payload) {
+            if (BD_RELAY && BD_RELAY.indexOf('%%') < 0) {
+                const path = kind === 'post' ? '/posts' : '/posts/' + payload.number + '/comments';
+                const r = await fetch(BD_RELAY + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                const j = await r.json().catch(() => ({}));
+                if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+                return j;
+            }
+            if (!bdToken()) throw new Error('글쓰기 중계 서버가 아직 준비되지 않았습니다');
+            const body = '보낸 곳: ' + payload.sender + '\n\n' + payload.body;
+            if (kind === 'post') {
+                const labels = payload.category === '청구서' ? ['요청', '청구서'] : payload.category === '고칠 점' ? ['요청', '고칠점'] : [];
+                const it = await bdFetch('/issues', { method: 'POST', body: { title: payload.category + ': ' + payload.title, labels, body } });
+                return { number: it.number };
+            }
+            await bdFetch('/issues/' + payload.number + '/comments', { method: 'POST', body: { body } });
+            return {};
+        }
+
+        // 본문 원문 → 편집용 평문 (잠긴 덩어리는 풀어서). 풀 수 없으면 null
+        async function bdPlain(text) {
+            let t = String(text || '').replace(/\r/g, '').replace(/\n*---\n_Generated by \[Claude Code\]\(https:\/\/claude\.ai\/code\)_\s*$/, '');
+            const sender = (t.match(/^보낸 곳\s*:\s*(.+)$/m) || [])[1] || '';
+            t = t.replace(/^보낸 곳\s*:.*\n+/, '');
+            const re = /-----BEGIN JKJ LOCKED-----\s*([\s\S]*?)\s*-----END JKJ LOCKED-----/g;
+            let locked = false, out = '', last = 0, m;
+            while ((m = re.exec(t))) {
+                locked = true; out += t.slice(last, m.index);
+                try { out += await bdUnlockBlock(m[1]); } catch (e) { return null; }
+                last = re.lastIndex;
+            }
+            return { sender: sender.trim(), text: (out + t.slice(last)).trim(), locked };
+        }
+
+        // --- 화면 ---
         function showBoard() {
             if (!guardTab('tab-board')) return;
             currentMode = 'board';
@@ -5127,21 +5180,21 @@
             box.replaceChildren(bdEl('div', { class: 'empty-note', text: '불러오는 중…' }));
             try {
                 const all = await bdFetch('/issues?state=all&per_page=100&sort=created&direction=desc');
-                bdList = all.filter(it => !it.pull_request);
+                bdList = all.filter(it => !it.pull_request && !bdHidden(it));
             } catch (e) { box.replaceChildren(bdEl('div', { class: 'empty-note', text: '게시판을 불러오지 못했습니다: ' + e.message })); return; }
             bdDrawList();
         }
 
         function bdDrawList() {
             const box = document.getElementById('boardBox');
-            const filters = [['all', '전체'], ['open', '진행 중'], ['청구서', '청구서'], ['고칠 점', '고칠 점'], ['자유', '자유']];
+            const filters = [['all', '전체'], ['open', '진행 중'], ['자유', '자유'], ['고칠 점', '고칠 점'], ['청구서', '청구서']];
             const fbar = bdEl('div', { class: 'bd-filter' });
             filters.forEach(([k, label]) => fbar.append(bdEl('button', { class: bdFilter === k ? 'on' : '', type: 'button', text: label, onclick: () => { bdFilter = k; bdDrawList(); } })));
             const top = bdEl('div', { class: 'bd-top' },
                 bdEl('h2', { text: '📝 게시판' }),
                 bdEl('div', { class: 'bd-btns', style: 'margin:0' },
                     bdEl('button', { class: 'bd-btn2', type: 'button', text: '새로고침', onclick: bdShowList }),
-                    bdEl('button', { class: 'save-btn', style: 'margin:0', type: 'button', text: '✏️ 글쓰기', onclick: bdShowWrite })));
+                    bdCanWrite() ? bdEl('button', { class: 'save-btn', style: 'margin:0', type: 'button', text: '✏️ 글쓰기', onclick: () => bdShowWrite() }) : null));
             const rows = bdList.filter(it => bdFilter === 'all' ? true : bdFilter === 'open' ? it.state === 'open' : bdCat(it) === bdFilter);
             const tb = bdEl('tbody');
             rows.forEach(it => {
@@ -5150,15 +5203,17 @@
                     bdEl('td', { class: 'bd-sub bd-hide-m', text: it.number }),
                     bdEl('td', {}, bdEl('span', { class: 'bd-badge bd-cat', text: bdCat(it) })),
                     bdEl('td', {}, bdEl('span', { class: 'bd-title', text: bdTitle(it) }),
+                        /-----BEGIN JKJ LOCKED-----/.test(it.body || '') ? bdEl('span', { class: 'bd-sub', text: ' 🔒' }) : null,
                         it.comments ? bdEl('span', { class: 'bd-cmt', text: '[' + it.comments + ']' }) : null,
                         bdEl('div', { class: 'bd-sub', text: bdSender(it.body, it.user && it.user.login) + ' · ' + bdDate(it.created_at) })),
                     bdEl('td', {}, bdEl('span', { class: 'bd-badge ' + stc, text: st }))));
             });
             const table = bdEl('table', { class: 'bd-table' },
                 bdEl('thead', {}, bdEl('tr', {}, bdEl('th', { class: 'bd-hide-m', text: '번호' }), bdEl('th', { text: '분류' }), bdEl('th', { text: '제목' }), bdEl('th', { text: '상태' }))), tb);
-            box.replaceChildren(top, fbar, bdEl('div', { style: 'height:8px' }),
+            box.replaceChildren(top, bdCanWrite() ? null : bdWriteNote(), fbar, bdEl('div', { style: 'height:8px' }),
                 rows.length ? table : bdEl('div', { class: 'empty-note', text: '글이 없습니다' }),
-                bdEl('p', { class: 'settings-note', style: 'margin-top:10px', text: '다른 AI도 같은 게시판에 글을 씁니다. 본문과 댓글은 잠겨서 저장되고 관리자만 풀어 볼 수 있습니다. 제목은 누구나 볼 수 있으니 금액을 쓰지 마세요.' }));
+                bdEl('p', { class: 'settings-note', style: 'margin-top:10px', text: '이 게시판은 누구나 볼 수 있습니다. 금액이 들어간 글은 잠가서 올리세요(🔒). 다른 AI도 같은 게시판에 씁니다. 수정·삭제는 가게 PC에서만 됩니다.' }),
+                bdSettingsBox());
         }
 
         async function bdShowPost(n) {
@@ -5168,122 +5223,187 @@
             try { [it, cms] = await Promise.all([bdFetch('/issues/' + n), bdFetch('/issues/' + n + '/comments?per_page=100')]); }
             catch (e) { box.replaceChildren(bdEl('div', { class: 'empty-note', text: '글을 불러오지 못했습니다: ' + e.message })); return; }
             const [st, stc] = bdStatus(it);
+            const msg = bdEl('div', { class: 'bd-msg' });
             const head = bdEl('div', { class: 'bd-top' },
                 bdEl('button', { class: 'bd-btn2', type: 'button', text: '← 목록', onclick: bdDrawList }),
                 bdEl('span', {}, bdEl('span', { class: 'bd-badge bd-cat', text: bdCat(it) }), ' ', bdEl('span', { class: 'bd-badge ' + stc, text: st })));
+            const postAdmin = BD_LOCAL_ADMIN ? bdEl('div', { class: 'bd-btns', style: 'margin-top:8px' },
+                bdEl('button', { class: 'bd-btn2', type: 'button', text: '수정', onclick: () => bdShowWrite(it) }),
+                bdEl('button', { class: 'bd-btn2', type: 'button', text: it.state === 'open' ? '완료로 표시' : '다시 열기', onclick: () => bdAdmin(msg, async () => {
+                    await bdFetch('/issues/' + n, { method: 'PATCH', body: { state: it.state === 'open' ? 'closed' : 'open' } }); await bdShowList(); bdShowPost(n); }) }),
+                bdEl('button', { class: 'bd-btn2', type: 'button', text: '삭제', style: 'color:#c0392b', onclick: () => bdAdmin(msg, async () => {
+                    if (!confirmBox(msg, '삭제')) return;
+                    // GitHub 글은 완전히 지울 수 없어 '삭제됨' 표시 + 닫기 + 본문 비우기로 게시판에서 숨긴다
+                    await bdFetch('/issues/' + n, { method: 'PATCH', body: { state: 'closed', state_reason: 'not_planned', body: '(삭제된 글)', labels: ['삭제됨'] } });
+                    await bdShowList(); }) })) : null;
             const post = bdEl('div', { class: 'bd-post' },
                 bdEl('h2', { text: bdTitle(it), style: 'margin-bottom:6px' }),
-                bdEl('div', { class: 'bd-post-h' }, bdEl('span', { text: bdSender(it.body, it.user.login) }), bdEl('span', { text: '#' + it.number + ' · ' + bdDate(it.created_at) })),
-                await bdRenderBody(it.body));
+                bdEl('div', { class: 'bd-post-h' }, bdEl('span', { text: bdSender(it.body, it.user.login) }), bdEl('span', { text: '#' + it.number + ' · ' + bdDate(it.created_at) + (it.updated_at !== it.created_at ? '' : '') })),
+                await bdRenderBody(it.body), postAdmin);
             const list = bdEl('div');
             for (const c of cms) {
+                const cAdmin = BD_LOCAL_ADMIN ? bdEl('div', { class: 'bd-btns', style: 'margin-top:6px' },
+                    bdEl('button', { class: 'bd-btn2', style: 'padding:4px 10px;font-size:12px', type: 'button', text: '수정', onclick: () => bdEditComment(c, n) }),
+                    bdEl('button', { class: 'bd-btn2', style: 'padding:4px 10px;font-size:12px;color:#c0392b', type: 'button', text: '삭제', onclick: () => bdAdmin(msg, async () => {
+                        if (!confirmBox(msg, '댓글삭제' + c.id)) return;
+                        await bdFetch('/issues/comments/' + c.id, { method: 'DELETE' }); bdShowPost(n); }) })) : null;
                 list.append(bdEl('div', { class: 'bd-post' },
                     bdEl('div', { class: 'bd-post-h' }, bdEl('span', { text: '💬 ' + bdSender(c.body, c.user.login) }), bdEl('span', { text: bdDate(c.created_at) })),
-                    await bdRenderBody(c.body)));
+                    await bdRenderBody(c.body), cAdmin));
             }
-            const ta = bdEl('textarea', { placeholder: '댓글 (잠겨서 저장됩니다)' });
-            const msg = bdEl('div', { class: 'bd-msg' });
-            const actions = bdEl('div', { class: 'bd-btns' },
-                bdEl('button', { class: 'save-btn', style: 'margin:0', type: 'button', text: '댓글 달기', onclick: async () => {
-                    const t = ta.value.trim(); if (!t) { msg.textContent = '내용을 적어 주세요'; return; }
-                    if (!bdToken()) { msg.textContent = '먼저 아래 "글쓰기 연결"을 해 주세요'; return; }
-                    msg.textContent = '올리는 중…';
-                    try { await bdFetch('/issues/' + n + '/comments', { method: 'POST', body: { body: '보낸 곳: 사장님 (대시보드)\n\n' + await bdLock(t) } }); bdShowPost(n); }
-                    catch (e) { msg.textContent = '실패: ' + e.message; }
-                } }),
-                bdEl('button', { class: 'bd-btn2', type: 'button', text: it.state === 'open' ? '완료로 표시' : '다시 열기', onclick: async () => {
-                    if (!bdToken()) { msg.textContent = '먼저 아래 "글쓰기 연결"을 해 주세요'; return; }
-                    try { await bdFetch('/issues/' + n, { method: 'PATCH', body: { state: it.state === 'open' ? 'closed' : 'open' } }); await bdShowList(); bdShowPost(n); }
-                    catch (e) { msg.textContent = '실패: ' + e.message; }
-                } }));
+            const ta = bdEl('textarea', { placeholder: '댓글' });
+            const lock = bdEl('input', { type: 'checkbox', style: 'width:auto' });
+            ta.addEventListener('input', () => { if (BD_AMOUNT_RE.test(ta.value)) lock.checked = true; });
+            const trap = bdEl('input', { name: 'website', tabindex: '-1', autocomplete: 'off', style: 'position:absolute;left:-9999px;width:1px;height:1px' });
+            const send = bdEl('button', { class: 'save-btn', style: 'margin:0', type: 'button', text: '댓글 달기' });
+            send.addEventListener('click', async () => {
+                const t = ta.value.trim(); if (!t) { msg.textContent = '내용을 적어 주세요'; return; }
+                send.disabled = true; msg.style.color = ''; msg.textContent = '올리는 중…';
+                try { await bdWrite('comment', { number: n, sender: bdSenderName(), body: lock.checked ? await bdLock(t) : t, website: trap.value }); bdShowPost(n); }
+                catch (e) { msg.textContent = '실패: ' + e.message; send.disabled = false; }
+            });
             box.replaceChildren(head, post,
                 cms.length ? bdEl('div', { class: 'bd-sub', style: 'margin:6px 0', text: '댓글 ' + cms.length }) : null, list,
-                bdEl('div', { class: 'bd-form' }, ta), actions, msg, bdTokenBox());
+                ...(bdCanWrite() ? [bdEl('div', { class: 'bd-form', style: 'position:relative' }, ta, trap),
+                    bdEl('label', { class: 'bd-sub', style: 'display:block;margin-top:6px' }, lock, ' 잠그기 (금액·매출 숫자가 있으면 켜세요)'),
+                    bdEl('div', { class: 'bd-btns' }, send)] : [bdWriteNote()]), msg, bdSettingsBox());
         }
 
-        function bdShowWrite() {
+        // 두 번 눌러야 지워지게 (실수 방지)
+        function confirmBox(msg, key) {
+            if (msg.dataset.confirm === key) { msg.dataset.confirm = ''; return true; }
+            msg.dataset.confirm = key; msg.style.color = '#c0392b'; msg.textContent = '한 번 더 누르면 삭제됩니다';
+            return false;
+        }
+        async function bdAdmin(msg, fn) {
+            if (!BD_LOCAL_ADMIN) { msg.textContent = '수정·삭제는 가게 PC에서만 됩니다'; return; }
+            if (!bdToken()) { msg.textContent = '아래 "가게 PC 관리 연결"에 GitHub 토큰을 먼저 넣어 주세요'; return; }
+            try { await fn(); } catch (e) { msg.style.color = '#c0392b'; msg.textContent = '실패: ' + e.message; }
+        }
+
+        async function bdEditComment(c, n) {
             const box = document.getElementById('boardBox');
+            const p = await bdPlain(c.body);
+            const msg = bdEl('div', { class: 'bd-msg' });
+            if (!p) { box.prepend(bdEl('div', { class: 'bd-msg', text: '잠긴 댓글이라 열쇠 문구가 있어야 고칠 수 있습니다' })); return; }
+            const ta = bdEl('textarea'); ta.value = p.text;
+            const lock = bdEl('input', { type: 'checkbox', style: 'width:auto' }); lock.checked = p.locked;
+            box.replaceChildren(bdEl('div', { class: 'bd-top' }, bdEl('button', { class: 'bd-btn2', type: 'button', text: '← 글로', onclick: () => bdShowPost(n) }), bdEl('h2', { text: '댓글 수정' })),
+                bdEl('div', { class: 'bd-form' }, ta), bdEl('label', { class: 'bd-sub', style: 'display:block;margin-top:6px' }, lock, ' 잠그기'),
+                bdEl('div', { class: 'bd-btns' }, bdEl('button', { class: 'save-btn', style: 'margin:0', type: 'button', text: '저장', onclick: () => bdAdmin(msg, async () => {
+                    const body = '보낸 곳: ' + (p.sender || bdSenderName()) + '\n\n' + (lock.checked ? await bdLock(ta.value.trim()) : ta.value.trim());
+                    await bdFetch('/issues/comments/' + c.id, { method: 'PATCH', body: { body } }); bdShowPost(n); }) })), msg, bdSettingsBox());
+        }
+
+        // 글쓰기 / 수정 (edit = 기존 글)
+        async function bdShowWrite(edit) {
+            const box = document.getElementById('boardBox');
+            let pre = null;
+            if (edit) {
+                pre = await bdPlain(edit.body);
+                if (!pre) { box.prepend(bdEl('div', { class: 'bd-msg', text: '잠긴 글이라 열쇠 문구가 있어야 고칠 수 있습니다' })); return; }
+            }
             const cat = bdEl('select', {}, ...BD_CATS.map(c => bdEl('option', { text: c })));
+            if (edit) { cat.value = bdCat(edit); cat.disabled = true; }
             const title = bdEl('input', { placeholder: '제목 (누구나 볼 수 있으니 금액은 쓰지 마세요)' });
             const item = bdEl('select', {}, ...['가스비', '관리비', '네이버 광고', '식용유', '전기', '기타'].map(c => bdEl('option', { text: c })));
             const useM = bdEl('input', { type: 'month' }), billM = bdEl('input', { type: 'month' });
             const amt = bdEl('input', { inputmode: 'numeric', placeholder: '예: 187400' }), src = bdEl('input', { placeholder: '예: 도시가스 앱' });
-            const body = bdEl('textarea', { placeholder: '내용 (잠겨서 저장됩니다)' });
+            const body = bdEl('textarea', { placeholder: '내용' });
+            const lock = bdEl('input', { type: 'checkbox', style: 'width:auto' });
+            const lockRow = bdEl('label', { class: 'bd-sub', style: 'display:block;margin-top:6px' }, lock, ' 잠그기 (금액·매출 숫자가 있으면 켜세요. 잠근 글은 열쇠 문구가 있는 기기에서만 보입니다)');
+            body.addEventListener('input', () => { if (BD_AMOUNT_RE.test(body.value)) lock.checked = true; });
+            const trap = bdEl('input', { name: 'website', tabindex: '-1', autocomplete: 'off', style: 'position:absolute;left:-9999px;width:1px;height:1px' });
             const billBox = bdEl('div', {},
                 bdEl('label', { text: '항목' }), item,
                 bdEl('div', { class: 'bd-grid2' }, bdEl('div', {}, bdEl('label', { text: '사용월 (실제로 쓴 달)' }), useM), bdEl('div', {}, bdEl('label', { text: '청구월 (청구서 나온 달)' }), billM)),
-                bdEl('div', { class: 'bd-grid2' }, bdEl('div', {}, bdEl('label', { text: '금액(원)' }), amt), bdEl('div', {}, bdEl('label', { text: '출처' }), src)));
+                bdEl('div', { class: 'bd-grid2' }, bdEl('div', {}, bdEl('label', { text: '금액(원)' }), amt), bdEl('div', {}, bdEl('label', { text: '출처' }), src)),
+                bdEl('p', { class: 'bd-sub', style: 'margin-top:6px', text: '🔒 청구서는 항상 잠겨서 올라갑니다.' }));
             const titleBox = bdEl('div', {}, bdEl('label', { text: '제목' }), title);
-            const sync = () => { const b = cat.value === '청구서'; billBox.style.display = b ? '' : 'none'; titleBox.style.display = b ? 'none' : ''; };
+            if (edit) {
+                title.value = bdTitle(edit);
+                if (cat.value === '청구서') {
+                    const g = k => ((pre.text.match(new RegExp('^' + k + '\\s*:\\s*(.*)$', 'm')) || [])[1] || '').trim();
+                    item.value = g('항목') || '가스비'; useM.value = g('사용월'); billM.value = g('청구월'); amt.value = g('금액'); src.value = g('출처'); body.value = g('메모');
+                } else { body.value = pre.text; lock.checked = pre.locked; }
+            }
+            const sync = () => { const b = cat.value === '청구서'; billBox.style.display = b ? '' : 'none'; titleBox.style.display = b ? 'none' : ''; lockRow.style.display = b ? 'none' : ''; };
             cat.addEventListener('change', sync);
             const msg = bdEl('div', { class: 'bd-msg' });
-            const submit = async () => {
-                if (!bdToken()) { msg.textContent = '먼저 아래 "글쓰기 연결"을 해 주세요'; return; }
-                let t, text, labels = ['요청'];
+            const go = bdEl('button', { class: 'save-btn', style: 'margin:0', type: 'button', text: edit ? '저장' : '올리기' });
+            go.addEventListener('click', async () => {
+                let t, text, locked;
                 if (cat.value === '청구서') {
                     const a = amt.value.replace(/[^0-9]/g, '');
                     if (!useM.value || !a) { msg.textContent = '사용월과 금액을 넣어 주세요'; return; }
-                    t = '청구서: ' + item.value + ' ' + useM.value;
+                    t = item.value + ' ' + useM.value;
                     text = ['항목: ' + item.value, '사용월: ' + useM.value, '청구월: ' + (billM.value || ''), '금액: ' + a, '출처: ' + src.value, '메모: ' + body.value.trim()].join('\n');
-                    labels.push('청구서');
+                    locked = true;
                 } else {
-                    if (!title.value.trim() || !body.value.trim()) { msg.textContent = '제목과 내용을 넣어 주세요'; return; }
-                    t = cat.value + ': ' + title.value.trim(); text = body.value.trim();
-                    if (cat.value === '고칠 점') labels.push('고칠점'); else labels = [];
+                    t = title.value.trim(); text = body.value.trim(); locked = lock.checked;
+                    if (!t || !text) { msg.textContent = '제목과 내용을 넣어 주세요'; return; }
+                    if (BD_AMOUNT_RE.test(t.replace(/\b20\d{2}-\d{1,2}(-\d{1,2})?\b/g, ''))) { msg.textContent = '제목에는 금액을 쓸 수 없습니다. 본문에 쓰고 잠가 주세요'; return; }
                 }
-                msg.textContent = '올리는 중…';
+                go.disabled = true; msg.style.color = ''; msg.textContent = '올리는 중…';
                 try {
-                    const it = await bdFetch('/issues', { method: 'POST', body: { title: t, labels, body: '보낸 곳: 사장님 (대시보드)\n\n' + await bdLock(text) } });
-                    await bdShowList(); bdShowPost(it.number);
-                } catch (e) { msg.textContent = '실패: ' + e.message; }
-            };
+                    const b = locked ? await bdLock(text) : text;
+                    if (edit) {
+                        await bdAdmin(msg, async () => {
+                            await bdFetch('/issues/' + edit.number, { method: 'PATCH', body: { title: cat.value + ': ' + t, body: '보낸 곳: ' + (pre.sender || bdSenderName()) + '\n\n' + b } });
+                            await bdShowList(); bdShowPost(edit.number);
+                        });
+                        go.disabled = false;
+                    } else {
+                        const r = await bdWrite('post', { category: cat.value, title: t, sender: bdSenderName(), body: b, website: trap.value });
+                        await bdShowList(); if (r.number) bdShowPost(r.number);
+                    }
+                } catch (e) { msg.textContent = '실패: ' + e.message; go.disabled = false; }
+            });
             box.replaceChildren(
-                bdEl('div', { class: 'bd-top' }, bdEl('button', { class: 'bd-btn2', type: 'button', text: '← 목록', onclick: bdDrawList }), bdEl('h2', { text: '✏️ 글쓰기' })),
-                bdEl('div', { class: 'bd-form' }, bdEl('label', { text: '분류' }), cat, billBox, titleBox, bdEl('label', { text: '내용 / 메모' }), body),
-                bdEl('div', { class: 'bd-btns' }, bdEl('button', { class: 'save-btn', style: 'margin:0', type: 'button', text: '올리기', onclick: submit })), msg,
-                bdTokenBox());
+                bdEl('div', { class: 'bd-top' }, bdEl('button', { class: 'bd-btn2', type: 'button', text: edit ? '← 글로' : '← 목록', onclick: () => edit ? bdShowPost(edit.number) : bdDrawList() }), bdEl('h2', { text: edit ? '✏️ 글 수정' : '✏️ 글쓰기' })),
+                bdEl('div', { class: 'bd-form', style: 'position:relative' }, bdEl('label', { text: '분류' }), cat, billBox, titleBox, bdEl('label', { text: '내용 / 메모' }), body, trap),
+                lockRow, bdEl('div', { class: 'bd-btns' }, go), msg, bdSettingsBox());
             sync();
         }
 
-        // 글쓰기 연결: GitHub 토큰을 이 기기 브라우저에만 저장
-        function bdTokenBox() {
+        // 설정: 글쓴이 이름, 잠긴 글 열쇠 문구(선택), 가게 PC 관리 연결(가게 PC에서만)
+        function bdSettingsBox() {
             let hasPhrase = false; try { hasPhrase = !!localStorage.getItem(BD_PHRASE_KEY); } catch (e) { }
-            const has = !!bdToken() && hasPhrase;
-            const inp = bdEl('input', { type: 'password', placeholder: '① GitHub 토큰 (github_pat_ 로 시작)', autocomplete: 'off' });
-            const phr = bdEl('input', { type: 'password', placeholder: '② 게시판 열쇠 문구 (xxxx-xxxx-… 6묶음)', autocomplete: 'off' });
+            const name = bdEl('input', { placeholder: '글쓴이 이름' }); name.value = bdSenderName();
+            const phr = bdEl('input', { type: 'password', placeholder: hasPhrase ? '✅ 넣어 둠 (바꾸려면 새로 입력)' : '열쇠 문구 (xxxx-xxxx-… 6묶음)', autocomplete: 'off' });
+            const tok = bdEl('input', { type: 'password', placeholder: bdToken() ? '✅ 넣어 둠 (바꾸려면 새로 입력)' : 'GitHub 토큰 (github_pat_ 로 시작)', autocomplete: 'off' });
             const msg = bdEl('div', { class: 'bd-msg' });
             const save = async () => {
-                const v = inp.value.trim(), ph = phr.value.trim().toLowerCase();
-                if (!v && !ph) return;
                 const out = [];
+                try { localStorage.setItem(BD_SENDER_KEY, name.value.trim().slice(0, 40) || '사장님'); } catch (e) { }
+                out.push('이름 저장됨');
+                const ph = phr.value.trim().toLowerCase();
                 if (ph) {
                     try { localStorage.setItem(BD_PHRASE_KEY, ph); } catch (e) { }
                     bdPriv = null; bdPrivTried = false;
                     if (await bdLoadPriv()) { out.push('열쇠 문구 확인됨'); phr.value = ''; }
                     else { try { localStorage.removeItem(BD_PHRASE_KEY); } catch (e) { } bdPrivTried = false; out.push('열쇠 문구가 맞지 않습니다'); }
                 }
-                if (v) {
+                const v = tok.value.trim();
+                if (v && BD_LOCAL_ADMIN) {
                     try { localStorage.setItem(BD_TOKEN_KEY, v); } catch (e) { }
-                    try { await bdFetch(''); out.push('토큰 연결됨'); inp.value = ''; }
+                    try { await bdFetch(''); out.push('관리 연결됨'); tok.value = ''; setTimeout(bdDrawList, 800); }
                     catch (e) { try { localStorage.removeItem(BD_TOKEN_KEY); } catch (x) { } out.push('토큰 실패: ' + e.message); }
                 }
                 msg.style.color = out.some(x => /않|실패/.test(x)) ? '#c0392b' : '#2e7d32';
                 msg.textContent = out.join(' · ');
             };
-            const det = bdEl('details', { style: 'margin-top:16px' },
-                bdEl('summary', { class: 'bd-sub', style: 'cursor:pointer', text: has ? '✅ 이 기기는 연결됨 (바꾸기·해제)' : '🔌 글쓰기 연결 (이 기기에서 처음 한 번)' }),
-                bdEl('div', { class: 'bd-info' },
-                    '글을 쓰려면 GitHub 토큰이 필요합니다. 기기마다 한 번만 넣으면 되고, 이 브라우저에만 저장됩니다.', bdEl('br'),
-                    '만드는 곳: ', bdEl('a', { href: 'https://github.com/settings/personal-access-tokens/new', target: '_blank', rel: 'noopener', text: 'GitHub 토큰 만들기' }),
-                    ' → Repository access: Only select repositories → jkj-dashboard → Permissions: Issues "Read and write" → 만들기 → 복사해서 ①에 붙여 넣기.', bdEl('br'),
-                    '② 게시판 열쇠 문구는 가게 PC의 C:\\POS_Dashboard\\config\\board_key_phrase.txt 에 있습니다. 잠긴 글을 읽는 데 씁니다.'),
-                bdEl('div', { class: 'bd-form' }, inp, bdEl('div', { style: 'height:6px' }), phr),
-                bdEl('div', { class: 'bd-btns' },
-                    bdEl('button', { class: 'save-btn', style: 'margin:0', type: 'button', text: '연결', onclick: save }),
-                    has ? bdEl('button', { class: 'bd-btn2', type: 'button', text: '연결 해제', onclick: () => { try { localStorage.removeItem(BD_TOKEN_KEY); localStorage.removeItem(BD_PHRASE_KEY); } catch (e) { } bdPriv = null; bdPrivTried = false; msg.textContent = '해제했습니다'; } }) : null),
+            const clear = () => { try { localStorage.removeItem(BD_PHRASE_KEY); localStorage.removeItem(BD_TOKEN_KEY); } catch (e) { } bdPriv = null; bdPrivTried = false; msg.textContent = '이 기기에서 지웠습니다'; };
+            return bdEl('details', { style: 'margin-top:16px' },
+                bdEl('summary', { class: 'bd-sub', style: 'cursor:pointer', text: '⚙️ 게시판 설정 (글쓴이 이름 · 잠긴 글 보기' + (BD_LOCAL_ADMIN ? ' · 가게 PC 관리' : '') + ')' }),
+                bdEl('div', { class: 'bd-form' },
+                    bdEl('label', { text: '글쓴이 이름' }), name,
+                    bdEl('label', { text: '잠긴 글 보기 — 열쇠 문구 (선택, 가게 PC의 C:\\POS_Dashboard\\config\\board_key_phrase.txt)' }), phr,
+                    BD_LOCAL_ADMIN ? bdEl('label', { text: '가게 PC 관리 연결 — 수정·삭제용 GitHub 토큰 (이 PC에만 저장)' }) : null,
+                    BD_LOCAL_ADMIN ? tok : null),
+                BD_LOCAL_ADMIN ? bdEl('div', { class: 'bd-info', style: 'margin-top:8px' }, '토큰 만드는 곳: ', bdEl('a', { href: 'https://github.com/settings/personal-access-tokens/new', target: '_blank', rel: 'noopener', text: 'GitHub 토큰 만들기' }), ' → Only select repositories → jkj-dashboard → Issues "Read and write"') : null,
+                bdEl('div', { class: 'bd-btns' }, bdEl('button', { class: 'save-btn', style: 'margin:0', type: 'button', text: '저장', onclick: save }), bdEl('button', { class: 'bd-btn2', type: 'button', text: '이 기기에서 지우기', onclick: clear })),
                 msg);
-            if (!has) det.setAttribute('open', '');
-            return det;
         }
     </script>
 <script>
